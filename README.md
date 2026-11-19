@@ -1,120 +1,45 @@
-# NutriSnack - Food Calorie Analyzer
+# NutriSnack
 
-NutriSnack is a React application that allows users to upload images of food and get calorie and nutrition information instantly using AI. The app includes user authentication and a dashboard for analyzing food images.
+A React app that estimates the calories and macros of a meal from a photo,
+using the Gemini API.
 
-## Features
+NutriSnack pairs a Vite and React front end with a small Hono API server. You
+upload a food photo, the server sends it to Gemini for analysis and the app
+shows the estimated calories, protein, carbs and fat alongside a portion size.
+A built-in dietician chat answers follow-up questions through the same API.
 
-- **User Authentication**: Login and signup functionality with JWT token storage
-- **Dashboard**: Modern glassmorphic interface after login with navigation and content area
-- **AI-Powered Image Analysis**: Upload food images for calorie estimation using Gemini API
-- **Calorie Results Display**: View detailed nutrition information including calories, protein, carbs, and fat content
-- **Responsive Design**: Works well on mobile and desktop devices
+- **Photo calorie analysis.** Picked food images are sent to
+  `POST /api/calorie/analyze` and come back as a nutrition card.
+- **Dietician chat.** `POST /api/chat` proxies a conversation with Gemini for
+  nutrition questions.
+- **Demo mode.** The app boots already signed in as a demo account, so the
+  dashboard works out of the box with no auth backend.
+- **shadcn/ui interface.** Tailwind-styled components with a light and dark
+  theme and a floating navigation bar.
 
-## Tech Stack
+## Run it
 
-- **Frontend**: React with TypeScript
-- **Styling**: Tailwind CSS with shadcn/ui components and glassmorphic design
-- **State Management**: React Context API and React Query
-- **Routing**: React Router
-- **Form Handling**: React Hook Form with Zod validation
-- **HTTP Client**: Axios
-- **AI Integration**: Google Gemini API for image analysis
-- **Backend**: Deno functions (mock implementation)
+You need Bun (or Node.js 18+ with npm) and a Gemini API key.
 
-## Project Structure
+```bash
+git clone https://github.com/jayptl-me/nutrisnack.git
+cd nutrisnack
+bun install
 
-```
-src/
-├── components/
-│   ├── auth/
-│   │   └── auth-form.tsx
-│   ├── dashboard/
-│   │   ├── image-uploader.tsx
-│   │   └── calorie-result-card.tsx
-│   ├── layout/
-│   │   ├── header.tsx
-│   │   ├── theme-provider.tsx
-│   │   └── theme-toggle.tsx
-│   └── ui/
-│       └── ... (shadcn/ui components)
-├── contexts/
-│   └── auth-context.tsx
-├── hooks/
-│   └── use-toast.ts
-├── lib/
-│   ├── api.ts
-│   ├── theme.ts
-│   ├── types.ts
-│   └── utils.ts
-├── pages/
-│   ├── index.tsx
-│   ├── login.tsx
-│   ├── signup.tsx
-│   ├── dashboard.tsx
-│   ├── history.tsx
-│   └── not-found.tsx
-├── main.tsx
-└── index.css
+cp .env.example .env
+# edit .env and set GEMINI_API_KEY
+
+bun run dev:all
 ```
 
-## Getting Started
+`dev:all` starts the Vite dev server on http://localhost:5173 and the API on
+http://localhost:3000 together. To run them separately, use `bun run dev` and
+`bun run server` in two shells.
 
-1. Clone the repository
-2. Install dependencies: `npm install`
-3. Set up environment variables:
-   - Create a `.env` file with `VITE_GEMINI_API_KEY=your_api_key_here`
-4. Start the development server: `npm run dev`
-5. Open [http://localhost:5173](http://localhost:5173) in your browser
+Environment variables (see `.env.example`): `GEMINI_API_KEY` for the API
+server, `PORT` to change its port (default 3000) and `VITE_API_URL` to point
+the front end at a different API origin.
 
-## Demo Credentials
+## License
 
-You can use the following demo credentials to try out the application:
-
-- **Email**: demo@nutrisnack.com
-- **Password**: demo123
-
-Or click the "Login with Demo Account" button on the login page.
-
-## Calorie Detection Component
-
-The core of the application is the calorie detection component that:
-
-1. Allows users to upload food images via drag-and-drop or file selection
-2. Converts the image to Base64 format
-3. Sends the image to the Gemini API for analysis
-4. Displays the nutritional information in an elegant card format
-
-### How It Works
-
-The component uses the Gemini API to analyze food images and extract nutritional information. The API call includes:
-
-- The image data in Base64 format
-- A prompt asking the model to analyze the food and return structured data
-- Configuration parameters for the model
-
-The response is parsed and displayed in a user-friendly format showing calories, protein, carbs, and fat content.
-
-## UI Design
-
-The application features a modern glassmorphic design with:
-
-- Backdrop blur effects for depth and elegance
-- Subtle gradients and shadows
-- Smooth animations and transitions
-- Responsive layout for all device sizes
-
-## Backend API Endpoints
-
-The app uses the following API endpoints:
-
-- `POST /api/login`: Authenticate user and return JWT token
-- `POST /api/signup`: Register new user and return JWT token
-- `POST /api/gemini-mock`: Mock endpoint for Gemini API when no API key is provided
-
-## Future Enhancements
-
-- Food history tracking and statistics
-- Meal planning and recommendations
-- Barcode scanning for packaged foods
-- Social sharing features
-- Detailed nutritional breakdown and charts
+Licensed under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`.
