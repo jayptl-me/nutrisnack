@@ -33,9 +33,43 @@ explicitly opt in on a trusted server. Set:
 While enabled, requests are limited per client IP to 10 per minute, photo
 bodies are capped at 2 MB (base64 image at 1.5 million characters), chat bodies
 at 64 KB, chat messages at 4000 characters and history at 20 messages, and each
-Gemini request times out after 20 seconds. These limits and the shared token are
-not a replacement for real authentication: do not expose these routes publicly
-without adding real server-side sign-in.
+Gemini request (headers and full response body) times out after 20 seconds with
+a plain `503`. Upstream response bodies are capped at 1 MB. Oversized uploads,
+including chunked requests without `Content-Length`, are rejected with `413`
+while the request body is still being read. These limits and the shared token
+are not a replacement for real authentication: do not expose these routes
+publicly without adding real server-side sign-in.
+
+## Dashboard is off for the public site
+
+The dashboard tells public visitors that AI features are off for the public
+site. It does not send a bearer token from the browser: any token shipped to the
+front end could be read by anyone.
+
+## Calling the API directly as the owner
+
+The owner can call the enabled API directly from a trusted terminal or server,
+sending the same private token set in `GEMINI_ACCESS_TOKEN`:
+
+```bash
+export GEMINI_ACCESS_TOKEN=<the same private value set on the server>
+
+# Photo calorie analysis
+curl -X POST http://localhost:3000/api/calorie/analyze \
+  -H "Authorization: Bearer $GEMINI_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"base64Image":"aGVsbG8=","mimeType":"image/png"}'
+
+# Dietician chat
+curl -X POST http://localhost:3000/api/chat \
+  -H "Authorization: Bearer $GEMINI_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"history":[],"message":"What is a healthy snack?"}'
+```
+
+Replace `base64Image` with the base64-encoded bytes of a JPEG, PNG, or WebP
+photo. Never put the token in front-end code, a public page, or a browser
+request.
 
 ## Run it
 

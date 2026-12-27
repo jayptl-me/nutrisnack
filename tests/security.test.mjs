@@ -110,6 +110,64 @@ async function postJson(port, route, body, headers = {}) {
   return { status: response.status, body: json };
 }
 
+async function postJsonWithTimeout(port, route, body, headers, timeoutMs) {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let json = null;
+    try {
+      json = await response.json();
+    } catch {
+      json = null;
+    }
+    return { status: response.status, body: json };
+  } catch (error) {
+    return { status: 0, body: null, error: error instanceof Error ? error.name : String(error) };
+  }
+}
+
+function sendUnfinishedChunkedUpload(port, route, headers, payloadBytes, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: route,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Transfer-Encoding': 'chunked',
+        ...headers,
+      },
+    }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { data += chunk; });
+      res.on('end', () => finish({ status: res.statusCode, body: data, error: null }));
+      res.on('error', (error) => finish({ status: 0, body: '', error: error.code || error.message }));
+    });
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish({ status: 0, body: '', error: 'no response before upload finished' });
+    }, timeoutMs);
+    req.on('error', (error) => finish({ status: 0, body: '', error: error.code || error.message }));
+    // Write more than the 64 KB chat limit, but deliberately never end the request.
+    const prefix = Buffer.from('{"history":[],"message":"');
+    req.write(prefix);
+    req.write(Buffer.alloc(Math.max(0, payloadBytes - prefix.length), 'x'));
+  });
+}
+
 test('Gemini routes are off by default and never claim demo sign-in works', async () => {
   const server = await startServer();
   try {
@@ -265,4 +323,112 @@ test('both routes use the timeout helper and size limits', () => {
   assert.equal(chat.includes('fetchGemini('), true);
   assert.equal(calorie.includes('readLimitedJson('), true);
   assert.equal(chat.includes('readLimitedJson('), true);
+});
+
+test('slow or endless Gemini response bodies time out with plain 503 and upstream bodies are size-limited', async () => {
+  let mode = 'slowBody';
+  const mockServer = http.createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      if (mode === 'slowBody') {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.write('{"candidates":[');
+        const timer = setTimeout(() => {
+          response.end('{"content":{"parts":[{"text":"late"}]}}]}');
+        }, 1200);
+        response.on('close', () => clearTimeout(timer));
+        return;
+      }
+      if (mode === 'endlessBody') {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.write('{"candidates":[');
+        const timer = setInterval(() => {
+          if (!response.destroyed) response.write(' ');
+        }, 25);
+        response.on('close', () => clearInterval(timer));
+        return;
+      }
+      if (mode === 'oversizedBody') {
+        const text = 'a'.repeat(1500 * 1024);
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }));
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end('{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}');
+    });
+  });
+  mockServer.listen(0, '127.0.0.1');
+  await once(mockServer, 'listening');
+  const mockPort = mockServer.address().port;
+  const server = await startServer({
+    ENABLE_GEMINI_ROUTES: 'true',
+    GEMINI_ACCESS_TOKEN: TEST_TOKEN,
+    GEMINI_API_KEY: 'test-key',
+    GEMINI_API_BASE_URL: `http://127.0.0.1:${mockPort}`,
+    GEMINI_REQUEST_TIMEOUT_MS: '200',
+  });
+  try {
+    const headers = { Authorization: `Bearer ${TEST_TOKEN}` };
+
+    const slowChat = await postJsonWithTimeout(server.port, '/api/chat', SMALL_CHAT_BODY, headers, 2500);
+    const slowCalorie = await postJsonWithTimeout(server.port, '/api/calorie/analyze', SMALL_CALORIE_BODY, headers, 2500);
+    assert.equal(slowChat.status, 503);
+    assert.match(slowChat.body?.error || '', /timed out/i);
+    assert.equal(slowCalorie.status, 503);
+    assert.match(slowCalorie.body?.error || '', /timed out/i);
+
+    mode = 'endlessBody';
+    const endlessChat = await postJsonWithTimeout(server.port, '/api/chat', SMALL_CHAT_BODY, headers, 2500);
+    const endlessCalorie = await postJsonWithTimeout(server.port, '/api/calorie/analyze', SMALL_CALORIE_BODY, headers, 2500);
+    assert.equal(endlessChat.status, 503);
+    assert.match(endlessChat.body?.error || '', /timed out/i);
+    assert.equal(endlessCalorie.status, 503);
+    assert.match(endlessCalorie.body?.error || '', /timed out/i);
+
+    mode = 'oversizedBody';
+    const oversizedChat = await postJsonWithTimeout(server.port, '/api/chat', SMALL_CHAT_BODY, headers, 2500);
+    const oversizedCalorie = await postJsonWithTimeout(server.port, '/api/calorie/analyze', SMALL_CALORIE_BODY, headers, 2500);
+    assert.equal(oversizedChat.status, 502);
+    assert.match(oversizedChat.body?.error || '', /too large/i);
+    assert.equal(oversizedCalorie.status, 502);
+    assert.match(oversizedCalorie.body?.error || '', /too large/i);
+  } finally {
+    await stopServer(server);
+    mockServer.close();
+  }
+});
+
+test('chunked oversized uploads are rejected with 413 while still being read', async () => {
+  const server = await startServer({
+    ENABLE_GEMINI_ROUTES: 'true',
+    GEMINI_ACCESS_TOKEN: TEST_TOKEN,
+  });
+  try {
+    const response = await sendUnfinishedChunkedUpload(
+      server.port,
+      '/api/chat',
+      { Authorization: `Bearer ${TEST_TOKEN}` },
+      70 * 1024,
+      2000
+    );
+    assert.equal(response.status, 413, `expected an early 413, got ${JSON.stringify(response)}`);
+    assert.match(String(response.body), /too large/i);
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test('dashboard says AI features are off for the public site and never ships the token', () => {
+  const dashboard = readFileSync(path.join(repoRoot, 'src/pages/dashboard.tsx'), 'utf8');
+  const uploader = readFileSync(path.join(repoRoot, 'src/components/dashboard/image-uploader.tsx'), 'utf8');
+  const chat = readFileSync(path.join(repoRoot, 'src/components/dashboard/dietician-chat.tsx'), 'utf8');
+  assert.match(dashboard, /AI features are off for the public site/i);
+  assert.equal(/FoodAnalysisFeature|DieticianChat/.test(dashboard), false);
+  assert.equal(/GEMINI_ACCESS_TOKEN/.test(dashboard + uploader + chat), false);
+
+  const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+  assert.match(readme, /Authorization: Bearer \$GEMINI_ACCESS_TOKEN/);
+  assert.match(readme, /\/api\/chat/);
+  assert.match(readme, /\/api\/calorie\/analyze/);
 });

@@ -105,9 +105,28 @@ export async function readLimitedJson(c: Context, maxBytes: number): Promise<unk
     throw new PayloadTooLargeError(maxBytes);
   }
 
-  const text = await c.req.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) {
-    throw new PayloadTooLargeError(maxBytes);
+  const body = c.req.raw.body;
+  const decoder = new TextDecoder();
+  let text = '';
+
+  if (body) {
+    const reader = body.getReader();
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new PayloadTooLargeError(maxBytes);
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
   }
 
   try {

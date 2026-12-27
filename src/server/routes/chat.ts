@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { fetchGemini, GeminiTimeoutError, geminiModelUrl } from '../gemini';
+import { fetchGemini, GeminiResponseTooLargeError, GeminiTimeoutError, geminiModelUrl } from '../gemini';
 import {
   geminiGuard,
   getGeminiApiKey,
@@ -84,13 +84,22 @@ chatRoutes.post('/', geminiGuard, async (c) => {
       return plainError(c, 502, 'Gemini service request failed.');
     }
 
-    const data = await response.json();
+    let data: { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    try {
+      data = JSON.parse(response.text) as typeof data;
+    } catch {
+      console.error('Error calling Gemini API: invalid JSON response');
+      return plainError(c, 502, 'Invalid response from Gemini service.');
+    }
     const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || "I'm sorry, I couldn't process your request. Please try again.";
 
     return c.json({ response: responseText });
   } catch (error) {
     if (error instanceof GeminiTimeoutError) {
-      return plainError(c, 504, 'Gemini request timed out.');
+      return plainError(c, 503, 'Gemini request timed out.');
+    }
+    if (error instanceof GeminiResponseTooLargeError) {
+      return plainError(c, 502, 'Gemini response is too large.');
     }
     console.error('Error calling Gemini API:', error instanceof Error ? error.message : 'Unknown error');
     return plainError(c, 500, 'Failed to communicate with AI service.');

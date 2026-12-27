@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { fetchGemini, GeminiTimeoutError, geminiModelUrl } from '../gemini';
+import { fetchGemini, GeminiResponseTooLargeError, GeminiTimeoutError, geminiModelUrl } from '../gemini';
 import {
   geminiGuard,
   getGeminiApiKey,
@@ -93,7 +93,13 @@ calorieRoutes.post('/analyze', geminiGuard, async (c) => {
       return plainError(c, 502, 'Gemini service request failed.');
     }
 
-    const data = await response.json();
+    let data: { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    try {
+      data = JSON.parse(response.text) as typeof data;
+    } catch {
+      console.error('Error parsing Gemini response');
+      return plainError(c, 502, 'Failed to parse Gemini response.');
+    }
     const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
 
     if (!textResponse) {
@@ -109,7 +115,10 @@ calorieRoutes.post('/analyze', geminiGuard, async (c) => {
     }
   } catch (error) {
     if (error instanceof GeminiTimeoutError) {
-      return plainError(c, 504, 'Gemini request timed out.');
+      return plainError(c, 503, 'Gemini request timed out.');
+    }
+    if (error instanceof GeminiResponseTooLargeError) {
+      return plainError(c, 502, 'Gemini response is too large.');
     }
     console.error('Server error:', error instanceof Error ? error.message : 'Unknown error');
     return plainError(c, 500, 'Server error processing request.');
