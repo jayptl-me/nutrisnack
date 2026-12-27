@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import { calorieRoutes } from './routes/calorie';
 import { chatRoutes } from './routes/chat';
 import { serve } from '@hono/node-server';
+import { geminiRoutesEnabled } from './security';
 
 // Create the main Hono app
 const app = new Hono();
@@ -36,10 +37,11 @@ app.get('/', (c) => c.text('API Server is running'));
 const PORT = parseInt(process.env.PORT || '3000', 10);
 
 // Start the server using the imported serve function
-console.log(`Server is running on port ${PORT}`);
-console.log(`Allowed origins: ${allowedOrigins.join(', ')}`);
-
 serve({
   fetch: app.fetch,
   port: PORT
+}, (info) => {
+  console.log(`Server is running on port ${info.port}`);
+  console.log(`Gemini routes enabled: ${geminiRoutesEnabled()}`);
+  console.log(`Allowed origins: ${allowedOrigins.join(', ')}`);
 });

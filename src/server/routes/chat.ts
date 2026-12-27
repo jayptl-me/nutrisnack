@@ -1,80 +1,98 @@
 import { Hono } from 'hono';
-import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
+import { fetchGemini, GeminiTimeoutError, geminiModelUrl } from '../gemini';
+import {
+  geminiGuard,
+  getGeminiApiKey,
+  PayloadTooLargeError,
+  plainError,
+  readLimitedJson,
+} from '../security';
 
-// Define the expected schema for incoming chat messages
+const MAX_CHAT_BODY_BYTES = 64 * 1024;
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_HISTORY_MESSAGES = 20;
+
 const messageSchema = z.object({
-    role: z.enum(['user', 'model']), // Gemini uses 'model' for assistant
-    parts: z.array(z.object({ text: z.string() })),
+  role: z.enum(['user', 'model']),
+  parts: z.array(z.object({ text: z.string().max(MAX_MESSAGE_CHARS) })).min(1).max(4),
 });
 
 const chatRequestSchema = z.object({
-    history: z.array(messageSchema),
-    message: z.string(),
+  history: z.array(messageSchema).max(MAX_HISTORY_MESSAGES),
+  message: z.string().min(1).max(MAX_MESSAGE_CHARS),
 });
 
-// Define the chat routes
 export const chatRoutes = new Hono();
 
-// POST endpoint for handling chat messages
-chatRoutes.post('/', zValidator('json', chatRequestSchema), async (c) => {
-    const { history, message } = c.req.valid('json');
-    const geminiApiKey = process.env.GEMINI_API_KEY;
+chatRoutes.post('/', geminiGuard, async (c) => {
+  let rawBody: unknown;
+  try {
+    rawBody = await readLimitedJson(c, MAX_CHAT_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      return plainError(c, 413, 'Request body is too large.');
+    }
+    return plainError(c, 400, 'Invalid JSON body.');
+  }
 
-    if (!geminiApiKey) {
-        console.error('GEMINI_API_KEY is not set in environment variables.');
-        return c.json({ error: 'Server configuration error' }, 500);
+  const parsed = chatRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return plainError(c, 400, 'Invalid chat request. Keep messages and history small.');
+  }
+
+  const { history, message } = parsed.data;
+  const geminiApiKey = getGeminiApiKey();
+  if (!geminiApiKey) {
+    return plainError(c, 503, 'Gemini API key is not configured.');
+  }
+
+  const contents = [
+    ...history,
+    { role: 'user', parts: [{ text: message }] },
+  ];
+
+  const payload = {
+    contents: contents,
+    system_instruction: {
+      parts: [{
+        text: "You are a professional dietician and nutrition expert. Provide accurate, evidence-based advice about nutrition, diet plans, healthy eating habits, and food choices. Format your responses with clear structure: use **bold** for section titles, use numbered points, and use * for bullet points. Be helpful, concise, and personable while maintaining a professional tone. When uncertain, acknowledge limitations and avoid making definitive medical claims. Focus on general nutritional advice rather than specific medical recommendations."
+      }]
+    },
+    generation_config: {
+      temperature: 0.3,
+      top_p: 0.8,
+      top_k: 40,
+      max_output_tokens: 1024,
+    },
+  };
+
+  try {
+    const response = await fetchGemini(
+      geminiModelUrl('gemini-1.5-flash-latest', geminiApiKey),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+
+    if (!response.ok) {
+      console.error('Gemini API error status:', response.status);
+      return plainError(c, 502, 'Gemini service request failed.');
     }
 
-    const GEMINI_API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key=${geminiApiKey}`;
+    const data = await response.json();
+    const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || "I'm sorry, I couldn't process your request. Please try again.";
 
-    // Construct the payload for Gemini API
-    const contents = [
-        ...history,
-        { role: 'user', parts: [{ text: message }] },
-    ];
-
-    const payload = {
-        contents: contents,
-        system_instruction: {
-            parts: [{
-                text: "You are a professional dietician and nutrition expert. Provide accurate, evidence-based advice about nutrition, diet plans, healthy eating habits, and food choices. Format your responses with clear structure: use **bold** for section titles, use numbered points, and use * for bullet points. Be helpful, concise, and personable while maintaining a professional tone. When uncertain, acknowledge limitations and avoid making definitive medical claims. Focus on general nutritional advice rather than specific medical recommendations."
-            }]
-        },
-        generation_config: {
-            temperature: 0.3,
-            top_p: 0.8,
-            top_k: 40,
-            max_output_tokens: 1024,
-        },
-    };
-
-    try {
-        console.log("Sending payload to Gemini API:", JSON.stringify(payload, null, 2));
-        const response = await fetch(GEMINI_API_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(payload),
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            console.error('Gemini API error response:', response.status, errorText);
-            return c.json({ error: `Gemini API Error: ${response.statusText}`, details: errorText }, response.status);
-        }
-
-        const data = await response.json();
-        console.log("Gemini API response:", JSON.stringify(data, null, 2));
-
-        // Extract the response text, handling potential variations in the response structure
-        const responseText = data.candidates?.[0]?.content?.parts?.[0]?.text || "I'm sorry, I couldn't process your request. Please try again.";
-
-        return c.json({ response: responseText });
-
-    } catch (error) {
-        console.error('Error calling Gemini API:', error);
-        return c.json({ error: 'Failed to communicate with AI service' }, 500);
+    return c.json({ response: responseText });
+  } catch (error) {
+    if (error instanceof GeminiTimeoutError) {
+      return plainError(c, 504, 'Gemini request timed out.');
     }
+    console.error('Error calling Gemini API:', error instanceof Error ? error.message : 'Unknown error');
+    return plainError(c, 500, 'Failed to communicate with AI service.');
+  }
 });
