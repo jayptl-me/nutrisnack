@@ -1,5 +1,7 @@
 # NutriSnack
 
+<img src="public/favicon.svg" width="96" alt="NutriSnack icon">
+
 A React app that estimates the calories and macros of a meal from a photo,
 using the Gemini API.
 
@@ -99,6 +101,10 @@ port (default 3000), `ENABLE_GEMINI_ROUTES` (off unless exactly `true`),
 a different API origin.
 
 Run the server security tests with `bun run test`.
+
+## Security reports
+
+Use [SECURITY.md](SECURITY.md) to report a vulnerability privately. Do not include real access tokens, personal records or meal photos in a public issue.
 
 ## License
 
